@@ -1,0 +1,20 @@
+{
+  "name": "jt-calls",
+  "version": "1.0.0",
+  "description": "Web dashboard to make outbound calls and forward inbound calls via Twilio.",
+  "type": "commonjs",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "@twilio/voice-sdk": "^2.18.3",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "twilio": "^5.3.0"
+  }
+}

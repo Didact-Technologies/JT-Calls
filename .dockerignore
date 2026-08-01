@@ -1,0 +1,7 @@
+node_modules
+.env
+calls.json
+calls.json.corrupt
+settings.json
+.git
+npm-debug.log

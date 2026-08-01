@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JT-Calls · Login</title>
+  <style>
+    :root {
+      --bg: #0e1116; --panel: #171b22; --panel-2: #1f242d; --text: #e6e9ef;
+      --muted: #8b93a1; --green: #2ea043; --green-h: #2c974b; --red-h: #f0616d;
+      --border: #2a2f3a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      width: 320px; background: var(--panel); border: 1px solid var(--border);
+      border-radius: 18px; padding: 28px 24px; box-shadow: 0 20px 60px rgba(0,0,0,.45);
+      text-align: center;
+    }
+    .brand { font-size: 13px; letter-spacing: .12em; color: var(--muted); text-transform: uppercase; margin-bottom: 6px; }
+    .icon { font-size: 34px; margin: 10px 0 14px; }
+    input {
+      width: 100%; height: 48px; background: var(--panel-2); border: 1px solid var(--border);
+      border-radius: 12px; color: var(--text); font-size: 16px; text-align: center; outline: none;
+      margin-bottom: 12px;
+    }
+    input:focus { border-color: var(--green); }
+    button {
+      width: 100%; height: 48px; border: none; border-radius: 12px; background: var(--green);
+      color: #fff; font-size: 16px; font-weight: 600; cursor: pointer; transition: background .12s;
+    }
+    button:hover { background: var(--green-h); }
+    button:disabled { opacity: .5; }
+    .err { min-height: 18px; font-size: 13px; color: var(--red-h); margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">JT&nbsp;·&nbsp;Calls</div>
+    <div class="icon">🔒</div>
+    <input id="pw" type="password" placeholder="Password" autocomplete="current-password" autofocus />
+    <button id="go">Unlock</button>
+    <div class="err" id="err"></div>
+  </div>
+  <script>
+    const pw = document.getElementById('pw'), go = document.getElementById('go'), err = document.getElementById('err');
+    async function login() {
+      go.disabled = true; err.textContent = '';
+      try {
+        const r = await fetch('/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: pw.value }),
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.error || 'Login failed');
+        location.href = '/';
+      } catch (e) {
+        err.textContent = e.message;
+        go.disabled = false;
+        pw.focus(); pw.select();
+      }
+    }
+    go.onclick = login;
+    pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
+  </script>
+</body>
+</html>

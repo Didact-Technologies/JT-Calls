@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JT-Calls</title>
+  <script src="/vendor/twilio.min.js"></script>
+  <style>
+    :root {
+      --bg: #0e1116; --panel: #171b22; --panel-2: #1f242d; --panel-3: #262c37;
+      --text: #e6e9ef; --muted: #8b93a1;
+      --green: #2ea043; --green-h: #2c974b; --red: #da3633; --red-h: #f0616d;
+      --border: #2a2f3a; --amber: #d29922;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .app {
+      width: 350px; background: var(--panel); border: 1px solid var(--border);
+      border-radius: 18px; padding: 20px 20px 12px; box-shadow: 0 20px 60px rgba(0,0,0,.45);
+      display: flex; flex-direction: column; height: 640px;
+    }
+    .top { display: flex; align-items: center; justify-content: space-between; }
+    .brand { font-size: 13px; letter-spacing: .12em; color: var(--muted); text-transform: uppercase; }
+    .dot { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+    .dot i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+    .dot.ready i { background: var(--green); }
+    .dot.busy i { background: var(--amber); }
+
+    .view { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+    .hidden { display: none !important; }
+
+    /* ---------- Keypad view ---------- */
+    .display {
+      margin: 14px 0 4px; width: 100%; height: 50px; background: var(--panel-2);
+      border: 1px solid var(--border); border-radius: 12px; color: var(--text);
+      font-size: 22px; text-align: center; letter-spacing: .04em; outline: none;
+    }
+    .display:focus { border-color: var(--green); }
+    .sub { text-align: center; font-size: 12px; color: var(--muted); margin-bottom: 10px; min-height: 15px; }
+    .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; }
+    .key {
+      height: 52px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+      border-radius: 12px; font-size: 20px; cursor: pointer; transition: background .12s, transform .05s;
+    }
+    .key:hover { background: var(--panel-3); } .key:active { transform: scale(.96); }
+    .key small { display: block; font-size: 9px; color: var(--muted); letter-spacing: .15em; }
+    .actions { display: flex; gap: 10px; margin-top: 12px; }
+    .btn {
+      flex: 1; height: 52px; border: none; border-radius: 14px; color: #fff; font-size: 16px;
+      font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px;
+      transition: background .12s;
+    }
+    .btn.green { background: var(--green); } .btn.green:hover { background: var(--green-h); }
+    .btn.red { background: var(--red); } .btn.red:hover { background: var(--red-h); }
+    .btn:disabled { opacity: .5; cursor: default; }
+    .sq { width: 52px; height: 52px; border: 1px solid var(--border); background: var(--panel-2);
+      color: var(--muted); border-radius: 14px; font-size: 18px; cursor: pointer; }
+    .sq.active { border-color: var(--amber); color: var(--amber); }
+    .status { margin-top: 10px; min-height: 18px; font-size: 13px; text-align: center; color: var(--muted); }
+    .status.ok { color: var(--green); } .status.err { color: var(--red-h); }
+    .timer { font-variant-numeric: tabular-nums; }
+
+    .incoming { margin-top: 10px; padding: 12px; border: 1px solid var(--amber); border-radius: 12px;
+      background: rgba(210,153,34,.08); display: none; }
+    .incoming.show { display: block; }
+    .incoming .who { font-size: 14px; margin-bottom: 4px; text-align: center; }
+    .incoming .note { font-size: 11px; color: var(--amber); margin-bottom: 8px; text-align: center; min-height: 13px; }
+    .incoming .row { display: flex; gap: 10px; }
+
+    /* ---------- Recents view ---------- */
+    .recents { flex: 1; overflow-y: auto; margin-top: 12px; min-height: 0; }
+    .recents::-webkit-scrollbar { width: 6px; }
+    .recents::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+    .rc {
+      display: flex; align-items: center; gap: 12px; padding: 11px 8px; border-radius: 10px;
+      cursor: pointer; transition: background .1s;
+    }
+    .rc:hover { background: var(--panel-2); }
+    .rc + .rc { border-top: 1px solid rgba(42,47,58,.6); }
+    .rc .ic { width: 30px; height: 30px; border-radius: 50%; background: var(--panel-3);
+      display: flex; align-items: center; justify-content: center; font-size: 14px; flex: none; }
+    .rc.missed .ic { background: rgba(218,54,51,.15); }
+    .rc .mid { flex: 1; min-width: 0; }
+    .rc .num { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .rc.missed .num { color: var(--red-h); }
+    .rc .meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .rc .when { font-size: 11px; color: var(--muted); flex: none; }
+    .empty { text-align: center; color: var(--muted); font-size: 13px; margin-top: 40px; line-height: 1.6; }
+
+    /* ---------- Settings view ---------- */
+    .settings { flex: 1; overflow-y: auto; margin-top: 12px; min-height: 0; }
+    .set-title { font-size: 13px; font-weight: 600; margin: 4px 0 2px; }
+    .set-sub { font-size: 11px; color: var(--muted); line-height: 1.5; margin-bottom: 12px; }
+    .fwd {
+      display: flex; align-items: center; gap: 8px; padding: 10px;
+      border: 1px solid var(--border); border-radius: 12px; margin-bottom: 8px;
+      background: var(--panel-2);
+    }
+    .fwd .n { flex: 1; font-size: 14px; }
+    .fwd.off .n { color: var(--muted); text-decoration: line-through; }
+    .toggle {
+      border: 1px solid var(--border); background: var(--panel-3); color: var(--muted);
+      font-size: 10px; font-weight: 600; border-radius: 8px; padding: 5px 8px; cursor: pointer;
+      letter-spacing: .05em;
+    }
+    .toggle.on { border-color: var(--green); color: var(--green); }
+    .fwd .del { border: none; background: none; color: var(--muted); font-size: 15px; cursor: pointer; padding: 2px 4px; }
+    .fwd .del:hover { color: var(--red-h); }
+    .addrow { display: flex; gap: 8px; margin-top: 4px; }
+    .addrow input {
+      flex: 1; height: 40px; background: var(--panel-2); border: 1px solid var(--border);
+      border-radius: 10px; color: var(--text); font-size: 14px; padding: 0 12px; outline: none;
+    }
+    .addrow input:focus { border-color: var(--green); }
+    .addrow button {
+      height: 40px; padding: 0 16px; border: none; border-radius: 10px;
+      background: var(--green); color: #fff; font-weight: 600; cursor: pointer;
+    }
+    .set-hint { font-size: 10px; color: var(--muted); line-height: 1.5; margin-top: 10px; }
+    .set-status { font-size: 11px; min-height: 14px; margin-top: 6px; text-align: center; color: var(--muted); }
+    .set-status.err { color: var(--red-h); }
+
+    /* ---------- Tab bar ---------- */
+    .tabs { display: flex; border-top: 1px solid var(--border); margin: 10px -20px 0; padding: 8px 20px 0; gap: 8px; }
+    .tab {
+      flex: 1; background: none; border: none; color: var(--muted); font-size: 12px; cursor: pointer;
+      padding: 8px 0 6px; border-radius: 10px; position: relative; font-weight: 600;
+    }
+    .tab.on { color: var(--text); background: var(--panel-2); }
+    .tab .badge {
+      position: absolute; top: -2px; right: 8px; background: var(--red); color: #fff;
+      font-size: 10px; min-width: 16px; height: 16px; border-radius: 8px; line-height: 16px;
+      padding: 0 4px; display: none;
+    }
+    .tab .badge.show { display: inline-block; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="top">
+      <div class="brand">JT&nbsp;·&nbsp;Calls</div>
+      <div id="state" class="dot"><i></i><span>connecting…</span></div>
+    </div>
+
+    <!-- ============ KEYPAD VIEW ============ -->
+    <div class="view" id="viewKeypad">
+      <input id="display" class="display" placeholder="Enter number" inputmode="tel" autocomplete="off" />
+      <div id="sub" class="sub"></div>
+
+      <div class="pad" id="pad"></div>
+
+      <div class="actions" id="idleActions">
+        <button id="back" class="sq" title="Delete">⌫</button>
+        <button id="call" class="btn green">📞 Call</button>
+      </div>
+
+      <div class="actions hidden" id="callActions">
+        <button id="mute" class="sq" title="Mute">🎙️</button>
+        <button id="hangup" class="btn red">✕ Hang up</button>
+      </div>
+
+      <div class="incoming" id="incoming">
+        <div class="who" id="incomingWho">Incoming call…</div>
+        <div class="note" id="incomingNote"></div>
+        <div class="row">
+          <button id="reject" class="btn red">Decline</button>
+          <button id="accept" class="btn green">Accept</button>
+        </div>
+      </div>
+
+      <div id="status" class="status"></div>
+    </div>
+
+    <!-- ============ RECENTS VIEW ============ -->
+    <div class="view hidden" id="viewRecents">
+      <div class="recents" id="recentsList"></div>
+    </div>
+
+    <!-- ============ SETTINGS VIEW ============ -->
+    <div class="view hidden" id="viewSettings">
+      <div class="settings">
+        <div class="set-title">Ring these numbers too</div>
+        <div class="set-sub">Incoming calls ring the app and every enabled number at the same time — first to answer wins.</div>
+        <div id="fwdList"></div>
+        <div class="addrow">
+          <input id="fwdInput" placeholder="04xx xxx xxx" inputmode="tel" autocomplete="off" />
+          <button id="fwdAdd">Add</button>
+        </div>
+        <div class="set-status" id="setStatus"></div>
+        <div class="set-hint">
+          <b>Screen</b> asks whoever answers to press a key before connecting — this stops a
+          switched-off phone's voicemail from swallowing business calls. Leave it on unless
+          the delay bothers you.<br><br>
+          Your phone will show the <i>caller's</i> number. Calls you answer on a forwarded
+          phone still appear in Recents here.
+        </div>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab on" id="tabKeypad">⌨ Keypad</button>
+      <button class="tab" id="tabRecents">🕘 Recents<span class="badge" id="missedBadge"></span></button>
+      <button class="tab" id="tabSettings">⚙ Settings</button>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const display = $('display'), status = $('status'), state = $('state');
+
+    // Call state:
+    //   activeCall  — the connected (or outbound-in-flight) call
+    //   pendingCall — an incoming invite that hasn't been accepted/declined
+    //   inCall      — true only once audio is actually flowing
+    let device = null, activeCall = null, pendingCall = null;
+    let inCall = false, muted = false;
+    let callTimerId = null, callStartedAt = null;
+    let historyCache = [];
+
+    // ---------------- Keypad ----------------
+    [['1',''],['2','ABC'],['3','DEF'],['4','GHI'],['5','JKL'],['6','MNO'],
+     ['7','PQRS'],['8','TUV'],['9','WXYZ'],['*',''],['0','+'],['#','']]
+    .forEach(([d, sub]) => {
+      const b = document.createElement('button');
+      b.className = 'key';
+      b.innerHTML = d + (sub ? `<small>${sub}</small>` : '');
+      b.onclick = () => {
+        askNotifPermission();
+        if (activeCall && inCall) activeCall.sendDigits(d);  // DTMF only on a live call
+        else display.value += d;
+      };
+      $('pad').appendChild(b);
+    });
+    $('back').onclick = () => { display.value = display.value.slice(0, -1); };
+
+    function setStatus(msg, kind = '') { status.textContent = msg; status.className = 'status ' + kind; }
+    function setState(cls, label) { state.className = 'dot ' + cls; state.querySelector('span').textContent = label; }
+    function showIdle()  { $('idleActions').classList.remove('hidden'); $('callActions').classList.add('hidden'); }
+    function showInCall(){ $('idleActions').classList.add('hidden');    $('callActions').classList.remove('hidden'); }
+
+    function showBanner(from, note) {
+      $('incomingWho').textContent = 'Incoming call from ' + from;
+      $('incomingNote').textContent = note || '';
+      $('incoming').classList.add('show');
+    }
+    function hideBanner() { $('incoming').classList.remove('show'); }
+
+    // ---------------- Call timer ----------------
+    function startTimer() {
+      callStartedAt = Date.now();
+      stopTimer();
+      callTimerId = setInterval(() => {
+        const s = Math.floor((Date.now() - callStartedAt) / 1000);
+        const mm = String(Math.floor(s / 60)).padStart(2, '0');
+        const ss = String(s % 60).padStart(2, '0');
+        status.innerHTML = `Connected · <span class="timer">${mm}:${ss}</span>`;
+        status.className = 'status ok';
+      }, 1000);
+    }
+    function stopTimer() { if (callTimerId) { clearInterval(callTimerId); callTimerId = null; } }
+
+    // ---------------- Device ----------------
+    async function fetchToken() {
+      const r = await fetch('/token');
+      if (!r.ok) throw new Error('Could not get token');
+      return r.json();
+    }
+
+    async function refreshTokenWithRetry() {
+      // 'tokenWillExpire' fires once; a single failed fetch here would
+      // silently take the phone offline an hour later. Retry with backoff.
+      for (const delay of [0, 2000, 8000]) {
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+        try {
+          const t = await fetchToken();
+          device.updateToken(t.token);
+          return;
+        } catch {}
+      }
+      setStatus('Token refresh failed — going offline soon. Is the server up?', 'err');
+    }
+
+    async function init() {
+      try {
+        const { token } = await fetchToken();
+        device = new Twilio.Device(token, {
+          codecPreferences: ['opus', 'pcmu'],
+          allowIncomingWhileBusy: true,   // call-waiting: see banner while on a call
+          // Local ring tones — the SDK's defaults live on a CDN this
+          // network blocks, which would leave calls silent.
+          sounds: {
+            incoming: '/sounds/incoming.wav',      // loops while a call rings
+            outgoing: '/sounds/outgoing.wav',      // plays when you dial
+            disconnect: '/sounds/disconnect.wav',  // short end-of-call beep
+          },
+        });
+
+        device.on('registered', () => { if (!inCall) setState('ready', 'ready'); });
+        device.on('unregistered', () => setState('', 'offline'));
+        device.on('error', (e) => setStatus('Device error: ' + e.message, 'err'));
+        device.on('tokenWillExpire', refreshTokenWithRetry);
+
+        device.on('incoming', (call) => {
+          if (pendingCall) { call.reject(); return; }   // a third caller: busy
+          pendingCall = call;
+          const from = (call.parameters.From || 'Unknown').replace('client:', '');
+          showBanner(from, activeCall ? 'You are on a call — accepting hangs up the current one' : '');
+          showKeypad();
+          if (!inCall) setState('busy', 'ringing');
+          notifyIncoming(from);
+
+          const dismiss = () => {
+            if (pendingCall !== call) return;
+            pendingCall = null;
+            hideBanner();
+            if (!activeCall) { setState('ready', 'ready'); }
+            refreshHistory();
+          };
+          call.on('cancel', dismiss);
+          call.on('reject', dismiss);
+          call.on('disconnect', dismiss);
+        });
+
+        await device.register();
+      } catch (e) {
+        setState('', 'offline');
+        setStatus(e.message, 'err');
+      }
+      loadConfig();
+      refreshHistory();
+      subscribeEvents();
+    }
+
+    function loadConfig() {
+      fetch('/api/config').then(r => r.json()).then(c => {
+        $('sub').textContent = `Your line: ${c.twilioNumber}`;
+      }).catch(() => {});
+    }
+
+    // ---------------- Calls ----------------
+    // Wire lifecycle handlers scoped to THIS call: a stale call's events must
+    // never reset the UI out from under a different live call.
+    function wireCall(call) {
+      call.on('accept', () => {
+        if (call !== activeCall) return;
+        inCall = true;
+        startTimer();
+        showInCall();
+        setState('busy', 'in call');
+      });
+      call.on('disconnect', () => { if (call === activeCall) endCall(); });
+      call.on('error', (e) => { if (call === activeCall) setStatus('Call error: ' + e.message, 'err'); });
+    }
+
+    async function makeCall(number) {
+      askNotifPermission();
+      if (activeCall) return setStatus('Finish the current call first.', 'err');
+      if (pendingCall) return setStatus('Answer or decline the incoming call first.', 'err');
+      const to = (number || display.value).trim();
+      if (!to) return setStatus('Enter a number first.', 'err');
+      if (!device) return setStatus('Not connected yet.', 'err');
+      try {
+        setStatus('Calling ' + to + '…');
+        const call = await device.connect({ params: { To: to } });
+        activeCall = call;
+        wireCall(call);
+        showInCall(); setState('busy', 'calling…');
+      } catch (e) { setStatus(e.message, 'err'); }
+    }
+
+    function acceptCall() {
+      const call = pendingCall;
+      if (!call) return;
+      if (activeCall) activeCall.disconnect();   // call-waiting: swap to the new caller
+      pendingCall = null;
+      activeCall = call;
+      wireCall(call);
+      call.accept();
+      hideBanner();
+      showInCall(); setState('busy', 'in call');
+    }
+
+    function rejectCall() {
+      const call = pendingCall;
+      if (!call) return;
+      pendingCall = null;
+      call.reject();
+      // Tell the server so this shows as "Declined", not a missed-call alert.
+      fetch('/api/declined', { method: 'POST' }).catch(() => {});
+      hideBanner();
+      if (!activeCall) setState('ready', 'ready');
+    }
+
+    function hangup() { if (activeCall) activeCall.disconnect(); }
+
+    function endCall() {
+      activeCall = null; inCall = false; muted = false;
+      stopTimer();
+      $('mute').classList.remove('active');
+      showIdle();
+      if (pendingCall) {
+        setState('busy', 'ringing');       // still someone waiting
+      } else {
+        setState('ready', 'ready'); setStatus('');
+      }
+      refreshHistory();
+    }
+
+    function toggleMute() {
+      if (!activeCall || !inCall) return;
+      muted = !muted; activeCall.mute(muted);
+      $('mute').classList.toggle('active', muted);
+    }
+
+    // Don't let a reflexive Cmd+R / Cmd+W hang up on someone mid-call.
+    window.addEventListener('beforeunload', (e) => {
+      if (activeCall) { e.preventDefault(); e.returnValue = ''; }
+    });
+
+    // ---------------- History / Recents ----------------
+    let historySeq = 0;
+    async function refreshHistory() {
+      const seq = ++historySeq;
+      try {
+        const r = await fetch('/api/history');
+        const { calls } = await r.json();
+        if (seq !== historySeq) return;   // a newer fetch superseded this one
+        historyCache = calls;
+        renderRecents();
+        renderBadge();
+      } catch {}
+    }
+
+    let es = null;
+    function subscribeEvents() {
+      if (es) es.close();
+      es = new EventSource('/api/events');
+      es.onopen = () => refreshHistory();          // resync after any reconnect
+      es.onmessage = () => refreshHistory();
+      es.onerror = () => {
+        // EventSource only auto-retries network failures; an HTTP error
+        // (403/500) closes it permanently — recreate it ourselves.
+        if (es.readyState === EventSource.CLOSED) {
+          setTimeout(subscribeEvents, 3000);
+        }
+      };
+    }
+
+    function fmtDuration(s) {
+      if (s == null) return '';
+      if (s < 60) return s + 's';
+      return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+    }
+
+    function fmtWhen(iso) {
+      const d = new Date(iso), now = new Date();
+      const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      if (d.toDateString() === now.toDateString()) return time;
+      const yest = new Date(now); yest.setDate(now.getDate() - 1);
+      if (d.toDateString() === yest.toDateString()) return 'Yesterday · ' + time;
+      const opts = { day: 'numeric', month: 'short' };
+      if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric';
+      return d.toLocaleDateString([], opts);
+    }
+
+    function describe(c) {
+      if (c.status === 'missed') return 'Missed';
+      if (c.status === 'declined') return 'Declined';
+      if (c.status === 'blocked') return 'Blocked destination';
+      if (c.status === 'ringing') return 'In progress…';
+      if (c.status === 'completed') {
+        const dir = c.direction === 'outbound' ? 'Outgoing' : 'Incoming';
+        return c.duration != null ? `${dir} · ${fmtDuration(c.duration)}` : dir;
+      }
+      if (c.status === 'no-answer') return 'No answer';
+      if (c.status === 'busy') return 'Busy';
+      if (c.status === 'canceled') return 'Canceled';
+      return c.status || '';
+    }
+
+    function iconFor(c) {
+      if (c.status === 'missed') return '↙';
+      return c.direction === 'outbound' ? '↗' : '↙';
+    }
+
+    function renderRecents() {
+      const list = $('recentsList');
+      if (!historyCache.length) {
+        list.innerHTML = '<div class="empty">No calls yet.<br>Your call history will appear here.</div>';
+        return;
+      }
+      list.innerHTML = '';
+      historyCache.forEach((c) => {
+        const row = document.createElement('div');
+        row.className = 'rc' + (c.status === 'missed' ? ' missed' : '');
+        const num = document.createElement('div'); num.className = 'num'; num.textContent = c.peer || 'Unknown';
+        const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = describe(c);
+        const mid = document.createElement('div'); mid.className = 'mid'; mid.append(num, meta);
+        const ic = document.createElement('div'); ic.className = 'ic'; ic.textContent = iconFor(c);
+        const when = document.createElement('div'); when.className = 'when'; when.textContent = fmtWhen(c.startedAt);
+        row.append(ic, mid, when);
+        row.onclick = () => {
+          const n = String(c.peer || '');
+          if (!n || n === 'unknown' || n === 'Unknown') return;
+          display.value = n;
+          showKeypad();
+          display.focus();
+        };
+        list.appendChild(row);
+      });
+    }
+    // Keep relative labels ("Yesterday", times) honest across midnight.
+    setInterval(renderRecents, 60000);
+
+    // Missed badge: count of missed calls newer than the last Recents visit.
+    function markRecentsSeen() {
+      localStorage.setItem('recentsSeenAt', String(Date.now()));
+    }
+    // First run: don't light the badge for ancient history.
+    if (!localStorage.getItem('recentsSeenAt')) markRecentsSeen();
+
+    function renderBadge() {
+      // Viewing Recents = you're looking right at them; nothing is "unseen".
+      if (!$('viewRecents').classList.contains('hidden')) markRecentsSeen();
+      const seenAt = Number(localStorage.getItem('recentsSeenAt') || 0);
+      const n = historyCache.filter(c => c.status === 'missed' && new Date(c.startedAt).getTime() > seenAt).length;
+      const b = $('missedBadge');
+      b.textContent = n > 9 ? '9+' : String(n);
+      b.classList.toggle('show', n > 0);
+    }
+
+    // ---------------- Settings ----------------
+    let fwdNumbers = [];
+
+    function setSetStatus(msg, kind = '') {
+      const el = $('setStatus');
+      el.textContent = msg; el.className = 'set-status ' + kind;
+      if (msg && kind !== 'err') setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 2000);
+    }
+
+    async function loadSettings() {
+      try {
+        const r = await fetch('/api/settings');
+        fwdNumbers = (await r.json()).forwardNumbers || [];
+        renderForwards();
+      } catch {}
+    }
+
+    async function saveSettings() {
+      try {
+        const r = await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ forwardNumbers: fwdNumbers }),
+        });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || 'Save failed');
+        fwdNumbers = data.forwardNumbers;
+        renderForwards();
+        setSetStatus('Saved ✓');
+      } catch (e) {
+        setSetStatus(e.message, 'err');
+        loadSettings();   // resync with what the server actually has
+      }
+    }
+
+    function renderForwards() {
+      const list = $('fwdList');
+      list.innerHTML = '';
+      if (!fwdNumbers.length) {
+        list.innerHTML = '<div class="set-sub" style="text-align:center">No numbers yet — calls only ring the app.</div>';
+        return;
+      }
+      fwdNumbers.forEach((f, i) => {
+        const row = document.createElement('div');
+        row.className = 'fwd' + (f.enabled ? '' : ' off');
+        const n = document.createElement('div'); n.className = 'n'; n.textContent = f.number;
+        const en = document.createElement('button');
+        en.className = 'toggle' + (f.enabled ? ' on' : '');
+        en.textContent = f.enabled ? 'RINGING' : 'OFF';
+        en.title = 'Ring this number on incoming calls';
+        en.onclick = () => { fwdNumbers[i].enabled = !fwdNumbers[i].enabled; saveSettings(); };
+        const sc = document.createElement('button');
+        sc.className = 'toggle' + (f.screen ? ' on' : '');
+        sc.textContent = 'SCREEN';
+        sc.title = 'Press-a-key screening: stops voicemail stealing calls';
+        sc.onclick = () => { fwdNumbers[i].screen = !fwdNumbers[i].screen; saveSettings(); };
+        const del = document.createElement('button');
+        del.className = 'del'; del.textContent = '✕'; del.title = 'Remove';
+        del.onclick = () => { fwdNumbers.splice(i, 1); saveSettings(); };
+        row.append(n, en, sc, del);
+        list.appendChild(row);
+      });
+    }
+
+    $('fwdAdd').onclick = () => {
+      const raw = $('fwdInput').value.trim();
+      if (!raw) return;
+      fwdNumbers.push({ number: raw, enabled: true, screen: true });
+      $('fwdInput').value = '';
+      saveSettings();
+    };
+    $('fwdInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('fwdAdd').click(); });
+
+    // ---------------- Tabs ----------------
+    const VIEWS = [['tabKeypad', 'viewKeypad'], ['tabRecents', 'viewRecents'], ['tabSettings', 'viewSettings']];
+    function showView(tabId) {
+      for (const [tab, view] of VIEWS) {
+        $(tab).classList.toggle('on', tab === tabId);
+        $(view).classList.toggle('hidden', tab !== tabId);
+      }
+    }
+    function showKeypad() { showView('tabKeypad'); }
+    function showRecents() {
+      askNotifPermission();
+      showView('tabRecents');
+      markRecentsSeen();
+      renderBadge();
+      refreshHistory();
+    }
+    function showSettings() {
+      askNotifPermission();
+      showView('tabSettings');
+      loadSettings();
+    }
+    $('tabKeypad').onclick = showKeypad;
+    $('tabRecents').onclick = showRecents;
+    $('tabSettings').onclick = showSettings;
+
+    // ---------------- Desktop notifications ----------------
+    function askNotifPermission() {
+      if ('Notification' in window && Notification.permission === 'default') {
+        Notification.requestPermission().catch(() => {});
+      }
+    }
+    function notifyIncoming(from) {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      if (!document.hidden) return;
+      const n = new Notification('Incoming call', { body: from + ' is calling ' });
+      n.onclick = () => { window.focus(); n.close(); };
+    }
+
+    // ---------------- Wire up ----------------
+    $('call').onclick = () => makeCall();
+    $('hangup').onclick = hangup;
+    $('mute').onclick = toggleMute;
+    $('accept').onclick = acceptCall;
+    $('reject').onclick = rejectCall;
+    display.addEventListener('keydown', (e) => { if (e.key === 'Enter') makeCall(); });
+
+    init();
+  </script>
+</body>
+</html>
