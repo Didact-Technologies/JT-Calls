@@ -106,9 +106,9 @@ Adds a JT-Calls panel inside Missive: open a conversation and it shows that cont
 
 **Set it up** — in Missive: **Settings → Integrations → Custom integration → Add**
 - **Name:** JT-Calls
-- **iFrame URL:** `https://<your-app>/missive`
+- **iFrame URL:** `https://<your-app>/missive?key=<panel key>`
 
-Then open the app once in a normal browser tab and log in, so the session cookie exists.
+The panel key is printed in the server's startup logs (`Missive panel iFrame URL: …`). No login needed — a cross-site iframe often can't use cookies at all (Safari blocks third-party cookies), so the panel authenticates with this key instead. It changes if you change `APP_PASSWORD` or `SESSION_SECRET`.
 
 On macOS the first call will ask for microphone access (Missive requests it via `setPermissions`); grant it and reload the integration once.
 

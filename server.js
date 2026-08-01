@@ -523,6 +523,19 @@ function parseCookies(req) {
   return out;
 }
 
+// Key for the Missive sidebar panel. A cross-site iframe often can't use
+// cookies at all (Safari blocks third-party cookies outright), so the panel
+// authenticates with this key in its URL instead. Derived from existing
+// secrets — nothing extra to configure, and it isn't the password itself.
+const PANEL_KEY = crypto.createHmac('sha256', `${SESSION_SECRET}|${APP_PASSWORD || ''}`)
+  .update('missive-panel').digest('hex').slice(0, 32);
+
+function hasPanelKey(req) {
+  const given = String(req.query.key || '');
+  if (given.length !== PANEL_KEY.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(given), Buffer.from(PANEL_KEY));
+}
+
 function hasValidSession(req) {
   if (!APP_PASSWORD) return false;
   const raw = parseCookies(req).jt_session;
@@ -592,8 +605,14 @@ app.use((req, res, next) => {
   res.status(403).send('Cross-origin request blocked');
 });
 
+// Public assets: the Twilio SDK bundle and ring tones. No user data in them,
+// and the Missive panel needs them loadable without auth.
+app.use('/vendor', express.static(path.join(__dirname, 'node_modules/@twilio/voice-sdk/dist')));
+app.use('/sounds', express.static(path.join(__dirname, 'public', 'sounds')));
+
 app.use((req, res, next) => {
   if (isLocalRequest(req)) return next();
+  if (hasPanelKey(req)) return next();
   if (hasValidSession(req)) return next();
   // API-ish endpoints fail hard; page requests bounce to the login screen.
   const isApi = req.path === '/token' || req.path.startsWith('/api');
@@ -673,6 +692,7 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`  Dial allowlist: ${DIAL_PREFIXES.join(', ')}`);
   console.log(`  Missive missed-call posts: ${MISSIVE_API_TOKEN ? 'ON' : 'off (set MISSIVE_API_TOKEN to enable)'}`);
   console.log(`  Webhook secret: ${WEBHOOK_SECRET ? 'ON (console URLs need ?key=…)' : 'off (set WEBHOOK_SECRET to harden)'}`);
+  console.log(`  Missive panel iFrame URL:  <your-public-url>/missive?key=${PANEL_KEY}`);
   console.log('  Expose with ngrok; point the TwiML App Voice URL and the number\'s');
   console.log('  "A call comes in" webhook at  <public-url>/voice\n');
 });

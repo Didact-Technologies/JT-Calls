@@ -127,10 +127,17 @@
     }
     function stopTimer() { if (timerId) { clearInterval(timerId); timerId = null; } }
 
+    // ---------------- Auth ----------------
+    // A cross-site iframe can't rely on cookies (Safari blocks third-party
+    // cookies), so the panel carries its access key in its own URL and
+    // appends it to every request.
+    const PANEL_KEY = new URLSearchParams(location.search).get('key') || '';
+    const api = (p) => p + (PANEL_KEY ? (p.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(PANEL_KEY) : '');
+
     // ---------------- Twilio device ----------------
     async function fetchToken() {
-      const r = await fetch('/token', { credentials: 'include' });
-      if (!r.ok) throw new Error(r.status === 403 ? 'Not logged in — open the app once to sign in' : 'Token failed');
+      const r = await fetch(api('/token'), { credentials: 'include' });
+      if (!r.ok) throw new Error(r.status === 403 ? 'Access denied — check the iFrame URL includes ?key=…' : 'Token failed');
       return r.json();
     }
 
@@ -214,7 +221,7 @@
     $('reject').onclick = () => {
       const call = pendingCall; if (!call) return;
       pendingCall = null; call.reject();
-      fetch('/api/declined', { method: 'POST', credentials: 'include' }).catch(() => {});
+      fetch(api('/api/declined'), { method: 'POST', credentials: 'include' }).catch(() => {});
       $('banner').classList.add('hidden');
       if (!activeCall) setDot('ready', 'ready');
     };
@@ -229,7 +236,7 @@
 
     async function loadHistory() {
       try {
-        const r = await fetch('/api/history', { credentials: 'include' });
+        const r = await fetch(api('/api/history'), { credentials: 'include' });
         historyCache = (await r.json()).calls || [];
       } catch { historyCache = []; }
       renderHistory();
