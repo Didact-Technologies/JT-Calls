@@ -100,6 +100,20 @@ Running on your Mac means the app is only up while your terminal is. To have it 
 
 Now it's always on, no ngrok, permanent URL — and ready to embed in Missive.
 
+## Missive sidebar dialer
+
+Adds a JT-Calls panel inside Missive: open a conversation and it shows that contact's phone number, your call history with them, and a Call button.
+
+**Set it up** — in Missive: **Settings → Integrations → Custom integration → Add**
+- **Name:** JT-Calls
+- **iFrame URL:** `https://<your-app>/missive`
+
+Then open the app once in a normal browser tab and log in, so the session cookie exists.
+
+On macOS the first call will ask for microphone access (Missive requests it via `setPermissions`); grant it and reload the integration once.
+
+**What it does:** follows your conversation selection (`change:conversations`), pulls the contact's number (`getPhoneNumbers`), and registers a "Call with JT-Calls" action on phone numbers anywhere in Missive. Incoming calls also ring in the panel.
+
 ## Notes
 
 - **Mic needs a secure context.** `http://localhost` counts as secure, so local dev is fine. If you host it, use **HTTPS**.

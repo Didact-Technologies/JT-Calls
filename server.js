@@ -568,10 +568,28 @@ app.post('/login', (req, res) => {
     return res.status(401).json({ error: 'Wrong password.' });
   }
   const exp = Date.now() + 30 * 864e5;   // 30 days
-  const secure = req.secure || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  const https = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  // SameSite=None is required for the cookie to be sent inside Missive's
+  // cross-site iframe. It needs Secure, so plain-HTTP dev falls back to Lax.
+  // (CSRF is covered by the Origin check below, not by SameSite.)
+  const sameSite = https ? 'None; Secure' : 'Lax';
   res.setHeader('Set-Cookie',
-    `jt_session=${exp}.${signSession(exp)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure}`);
+    `jt_session=${exp}.${signSession(exp)}; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=2592000`);
   res.json({ ok: true });
+});
+
+// CSRF defence. The session cookie is SameSite=None (needed for Missive's
+// iframe), so the browser would attach it to cross-site POSTs too. Requests
+// from our own pages carry an Origin matching this host; a malicious site's
+// would not. GETs are safe (no state change).
+app.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD') return next();
+  const origin = req.headers.origin;
+  if (!origin) return next();   // curl/Twilio send none; those paths are gated elsewhere
+  let host;
+  try { host = new URL(origin).host; } catch { return res.status(403).send('Bad origin'); }
+  if (host === req.headers.host) return next();
+  res.status(403).send('Cross-origin request blocked');
 });
 
 app.use((req, res, next) => {
@@ -591,6 +609,11 @@ app.post('/logout', (req, res) => {
 app.use(express.static(path.join(__dirname, 'public')));
 // Serve the Twilio Voice SDK bundle locally (avoids CDN issues).
 app.use('/vendor', express.static(path.join(__dirname, 'node_modules/@twilio/voice-sdk/dist')));
+
+// Missive sidebar integration page.
+app.get('/missive', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'missive.html'));
+});
 
 app.get('/token', (req, res) => {
   res.json({ identity: CLIENT_IDENTITY, token: mintVoiceToken() });

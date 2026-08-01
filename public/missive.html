@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JT-Calls · Missive</title>
+  <script src="https://integrations.missiveapp.com/missive.js"></script>
+  <script src="/vendor/twilio.min.js"></script>
+  <style>
+    :root {
+      --bg: transparent; --panel: #171b22; --panel-2: #1f242d; --panel-3: #262c37;
+      --text: #e6e9ef; --muted: #8b93a1;
+      --green: #2ea043; --green-h: #2c974b; --red: #da3633; --red-h: #f0616d;
+      --border: #2a2f3a; --amber: #d29922;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --panel: #ffffff; --panel-2: #f4f5f7; --panel-3: #e8eaed;
+        --text: #1c1e21; --muted: #6b7280; --border: #dcdfe4;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 14px; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+    }
+    .hidden { display: none !important; }
+
+    .who { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .num { font-size: 19px; font-weight: 600; margin-bottom: 12px; word-break: break-all; }
+    .num.none { font-size: 14px; font-weight: 400; color: var(--muted); }
+
+    .btn {
+      width: 100%; height: 46px; border: none; border-radius: 12px; color: #fff;
+      font-size: 15px; font-weight: 600; cursor: pointer; display: flex;
+      align-items: center; justify-content: center; gap: 8px; transition: background .12s;
+    }
+    .btn.green { background: var(--green); } .btn.green:hover { background: var(--green-h); }
+    .btn.red { background: var(--red); } .btn.red:hover { background: var(--red-h); }
+    .btn:disabled { opacity: .45; cursor: default; }
+    .row { display: flex; gap: 8px; }
+    .sq {
+      width: 46px; height: 46px; border: 1px solid var(--border); background: var(--panel-2);
+      color: var(--muted); border-radius: 12px; font-size: 16px; cursor: pointer; flex: none;
+    }
+    .sq.active { border-color: var(--amber); color: var(--amber); }
+
+    .status { margin-top: 10px; font-size: 12px; text-align: center; color: var(--muted); min-height: 16px; }
+    .status.ok { color: var(--green); } .status.err { color: var(--red-h); }
+    .timer { font-variant-numeric: tabular-nums; }
+
+    .banner {
+      margin-bottom: 12px; padding: 10px; border: 1px solid var(--amber);
+      border-radius: 10px; background: rgba(210,153,34,.1);
+    }
+    .banner .t { font-size: 13px; text-align: center; margin-bottom: 8px; }
+
+    .hist { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 10px; }
+    .hist h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em;
+      color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+    .hrow { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 12px; }
+    .hrow .ic { width: 22px; height: 22px; border-radius: 50%; background: var(--panel-3);
+      display: flex; align-items: center; justify-content: center; font-size: 11px; flex: none; }
+    .hrow.missed .ic { background: rgba(218,54,51,.15); }
+    .hrow .d { flex: 1; min-width: 0; }
+    .hrow .d .s { color: var(--muted); font-size: 11px; }
+    .hrow.missed .d > b { color: var(--red-h); }
+    .hrow .w { color: var(--muted); font-size: 11px; flex: none; }
+    .none-yet { font-size: 12px; color: var(--muted); }
+
+    .foot { margin-top: 14px; font-size: 11px; color: var(--muted); text-align: center; }
+    .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+      background: var(--muted); margin-right: 5px; }
+    .dot.ready { background: var(--green); } .dot.busy { background: var(--amber); }
+  </style>
+</head>
+<body>
+  <!-- Incoming call -->
+  <div class="banner hidden" id="banner">
+    <div class="t" id="bannerWho">Incoming call…</div>
+    <div class="row">
+      <button class="btn red" id="reject">Decline</button>
+      <button class="btn green" id="accept">Accept</button>
+    </div>
+  </div>
+
+  <div class="who" id="who">No conversation selected</div>
+  <div class="num none" id="num">—</div>
+
+  <div class="row" id="idleRow">
+    <button class="btn green" id="call" disabled>📞 Call</button>
+  </div>
+  <div class="row hidden" id="callRow">
+    <button class="sq" id="mute" title="Mute">🎙️</button>
+    <button class="btn red" id="hangup">✕ Hang up</button>
+  </div>
+
+  <div class="status" id="status"></div>
+
+  <div class="hist">
+    <h4>Call history</h4>
+    <div id="histList"><div class="none-yet">—</div></div>
+  </div>
+
+  <div class="foot"><span class="dot" id="dot"></span><span id="dotLabel">connecting…</span></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let device = null, activeCall = null, pendingCall = null, inCall = false, muted = false;
+    let currentNumber = null, currentName = null;
+    let timerId = null, startedAt = null;
+    let historyCache = [];
+
+    const setStatus = (m, k = '') => { $('status').textContent = m; $('status').className = 'status ' + k; };
+    function setDot(cls, label) { $('dot').className = 'dot ' + cls; $('dotLabel').textContent = label; }
+    function showIdle() { $('idleRow').classList.remove('hidden'); $('callRow').classList.add('hidden'); }
+    function showInCall() { $('idleRow').classList.add('hidden'); $('callRow').classList.remove('hidden'); }
+
+    function startTimer() {
+      startedAt = Date.now(); stopTimer();
+      timerId = setInterval(() => {
+        const s = Math.floor((Date.now() - startedAt) / 1000);
+        $('status').innerHTML = `Connected · <span class="timer">${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}</span>`;
+        $('status').className = 'status ok';
+      }, 1000);
+    }
+    function stopTimer() { if (timerId) { clearInterval(timerId); timerId = null; } }
+
+    // ---------------- Twilio device ----------------
+    async function fetchToken() {
+      const r = await fetch('/token', { credentials: 'include' });
+      if (!r.ok) throw new Error(r.status === 403 ? 'Not logged in — open the app once to sign in' : 'Token failed');
+      return r.json();
+    }
+
+    async function initDevice() {
+      try {
+        const { token } = await fetchToken();
+        device = new Twilio.Device(token, {
+          codecPreferences: ['opus', 'pcmu'],
+          allowIncomingWhileBusy: true,
+          sounds: {
+            incoming: '/sounds/incoming.wav',
+            outgoing: '/sounds/outgoing.wav',
+            disconnect: '/sounds/disconnect.wav',
+          },
+        });
+        device.on('registered', () => { if (!inCall) setDot('ready', 'ready'); });
+        device.on('unregistered', () => setDot('', 'offline'));
+        device.on('error', (e) => setStatus(e.message, 'err'));
+        device.on('tokenWillExpire', async () => {
+          try { const t = await fetchToken(); device.updateToken(t.token); } catch {}
+        });
+        device.on('incoming', (call) => {
+          if (pendingCall) { call.reject(); return; }
+          pendingCall = call;
+          const from = (call.parameters.From || 'Unknown').replace('client:', '');
+          $('bannerWho').textContent = '📞 ' + from;
+          $('banner').classList.remove('hidden');
+          if (!inCall) setDot('busy', 'ringing');
+          const dismiss = () => {
+            if (pendingCall !== call) return;
+            pendingCall = null;
+            $('banner').classList.add('hidden');
+            if (!activeCall) setDot('ready', 'ready');
+            loadHistory();
+          };
+          call.on('cancel', dismiss); call.on('reject', dismiss); call.on('disconnect', dismiss);
+        });
+        await device.register();
+      } catch (e) {
+        setDot('', 'offline');
+        setStatus(e.message, 'err');
+      }
+    }
+
+    function wireCall(call) {
+      call.on('accept', () => { if (call === activeCall) { inCall = true; startTimer(); showInCall(); setDot('busy', 'in call'); } });
+      call.on('disconnect', () => { if (call === activeCall) endCall(); });
+      call.on('error', (e) => { if (call === activeCall) setStatus(e.message, 'err'); });
+    }
+
+    async function makeCall() {
+      if (!currentNumber || !device || activeCall) return;
+      try {
+        setStatus('Calling ' + currentNumber + '…');
+        const call = await device.connect({ params: { To: currentNumber } });
+        activeCall = call; wireCall(call);
+        showInCall(); setDot('busy', 'calling…');
+      } catch (e) { setStatus(e.message, 'err'); }
+    }
+
+    function endCall() {
+      activeCall = null; inCall = false; muted = false;
+      stopTimer(); $('mute').classList.remove('active');
+      showIdle();
+      if (!pendingCall) { setDot('ready', 'ready'); setStatus(''); }
+      loadHistory();
+    }
+
+    $('call').onclick = makeCall;
+    $('hangup').onclick = () => { if (activeCall) activeCall.disconnect(); };
+    $('mute').onclick = () => {
+      if (!activeCall || !inCall) return;
+      muted = !muted; activeCall.mute(muted); $('mute').classList.toggle('active', muted);
+    };
+    $('accept').onclick = () => {
+      const call = pendingCall; if (!call) return;
+      if (activeCall) activeCall.disconnect();
+      pendingCall = null; activeCall = call; wireCall(call); call.accept();
+      $('banner').classList.add('hidden'); showInCall(); setDot('busy', 'in call');
+    };
+    $('reject').onclick = () => {
+      const call = pendingCall; if (!call) return;
+      pendingCall = null; call.reject();
+      fetch('/api/declined', { method: 'POST', credentials: 'include' }).catch(() => {});
+      $('banner').classList.add('hidden');
+      if (!activeCall) setDot('ready', 'ready');
+    };
+
+    // ---------------- Call history for the selected contact ----------------
+    const digits = (s) => String(s || '').replace(/\D/g, '');
+    function sameNumber(a, b) {
+      const x = digits(a), y = digits(b);
+      if (!x || !y) return false;
+      return x.slice(-8) === y.slice(-8);   // compare national part
+    }
+
+    async function loadHistory() {
+      try {
+        const r = await fetch('/api/history', { credentials: 'include' });
+        historyCache = (await r.json()).calls || [];
+      } catch { historyCache = []; }
+      renderHistory();
+    }
+
+    function fmtWhen(iso) {
+      const d = new Date(iso), now = new Date();
+      const t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      if (d.toDateString() === now.toDateString()) return t;
+      const y = new Date(now); y.setDate(now.getDate() - 1);
+      if (d.toDateString() === y.toDateString()) return 'Yesterday';
+      return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+    }
+    function fmtDur(s) { return s == null ? '' : (s < 60 ? s + 's' : Math.floor(s/60) + 'm ' + (s%60) + 's'); }
+    function describe(c) {
+      if (c.status === 'missed') return 'Missed';
+      if (c.status === 'declined') return 'Declined';
+      if (c.status === 'ringing') return 'In progress…';
+      if (c.status === 'completed') {
+        const dir = c.direction === 'outbound' ? 'Outgoing' : 'Incoming';
+        return c.duration != null ? `${dir} · ${fmtDur(c.duration)}` : dir;
+      }
+      return c.status || '';
+    }
+
+    function renderHistory() {
+      const list = $('histList');
+      list.innerHTML = '';
+      if (!currentNumber) { list.innerHTML = '<div class="none-yet">Select a conversation.</div>'; return; }
+      const rows = historyCache.filter((c) => sameNumber(c.peer, currentNumber)).slice(0, 8);
+      if (!rows.length) { list.innerHTML = '<div class="none-yet">No calls with this contact yet.</div>'; return; }
+      rows.forEach((c) => {
+        const row = document.createElement('div');
+        row.className = 'hrow' + (c.status === 'missed' ? ' missed' : '');
+        const ic = document.createElement('div'); ic.className = 'ic';
+        ic.textContent = c.direction === 'outbound' ? '↗' : '↙';
+        const d = document.createElement('div'); d.className = 'd';
+        const b = document.createElement('b'); b.textContent = describe(c);
+        const s = document.createElement('div'); s.className = 's';
+        s.textContent = c.direction === 'outbound' ? 'You called' : 'They called';
+        d.append(b, s);
+        const w = document.createElement('div'); w.className = 'w'; w.textContent = fmtWhen(c.startedAt);
+        row.append(ic, d, w);
+        list.appendChild(row);
+      });
+    }
+
+    // ---------------- Missive integration ----------------
+    function setContact(number, name) {
+      currentNumber = number || null;
+      currentName = name || null;
+      if (currentNumber) {
+        $('who').textContent = currentName || 'Contact';
+        $('num').textContent = currentNumber;
+        $('num').className = 'num';
+        $('call').disabled = false;
+      } else {
+        $('who').textContent = 'No phone number in this conversation';
+        $('num').textContent = 'Select a conversation with a phone number';
+        $('num').className = 'num none';
+        $('call').disabled = true;
+      }
+      renderHistory();
+    }
+
+    if (typeof Missive !== 'undefined') {
+      // Ask Missive for mic access (required on macOS desktop).
+      try { Missive.setPermissions({ microphone: true }); } catch {}
+
+      Missive.on('change:conversations', async (ids) => {
+        try {
+          const conversations = await Missive.fetchConversations(ids);
+          const phones = Missive.getPhoneNumbers(conversations) || [];
+          const first = phones[0];
+          setContact(first && first.phoneNumber, first && first.name);
+        } catch (e) {
+          setContact(null, null);
+        }
+      }, { retroactive: true });   // fire immediately for the already-open conversation
+
+      // "Call" action on any phone number in Missive.
+      try {
+        Missive.setActions([{ type: 'tel', label: 'Call with JT-Calls' }], (payload) => {
+          if (payload && payload.tel) { setContact(payload.tel, null); makeCall(); }
+        });
+      } catch {}
+    } else {
+      // Opened outside Missive (e.g. testing directly in a browser tab).
+      $('who').textContent = 'Not running inside Missive';
+      $('num').textContent = 'Open this page as a Missive integration';
+    }
+
+    initDevice();
+    loadHistory();
+  </script>
+</body>
+</html>
