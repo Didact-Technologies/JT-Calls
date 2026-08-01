@@ -641,7 +641,9 @@ app.get('/api/config', (req, res) => {
   });
 });
 
-app.listen(PORT, () => {
+// Bind 0.0.0.0 so the platform's proxy can reach the container (localhost-only
+// binding is invisible from outside and shows up as a 502).
+app.listen(PORT, '0.0.0.0', () => {
   discoverMissiveRoute();
   console.log(`\n  JT-Calls softphone → http://localhost:${PORT}`);
   console.log(`  Twilio number: ${TWILIO_NUMBER}  ·  client identity: ${CLIENT_IDENTITY}`);
