@@ -270,6 +270,7 @@
       return r.json();
     }
 
+    let lastTokenAt = 0;
     async function refreshTokenWithRetry() {
       // 'tokenWillExpire' fires once; a single failed fetch here would
       // silently take the phone offline an hour later. Retry with backoff.
@@ -278,15 +279,35 @@
         try {
           const t = await fetchToken();
           device.updateToken(t.token);
-          return;
+          lastTokenAt = Date.now();
+          // If the token had already lapsed, the device dropped out of
+          // 'registered' — re-register so inbound calls ring again.
+          try { await device.register(); } catch {}
+          if (!inCall) setStatus('');
+          return true;
         } catch {}
       }
-      setStatus('Token refresh failed — going offline soon. Is the server up?', 'err');
+      setStatus('Reconnect failed — check your connection.', 'err');
+      return false;
     }
+
+    // Belt and braces against expiry: browsers throttle timers in background
+    // tabs and freeze them while the computer sleeps, so 'tokenWillExpire'
+    // can fire late or not at all. Refresh well before the 1h deadline, and
+    // again whenever the tab comes back to the foreground.
+    setInterval(() => {
+      if (device && Date.now() - lastTokenAt > 45 * 60 * 1000) refreshTokenWithRetry();
+    }, 5 * 60 * 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && device && Date.now() - lastTokenAt > 30 * 60 * 1000) {
+        refreshTokenWithRetry();
+      }
+    });
 
     async function init() {
       try {
         const { token } = await fetchToken();
+        lastTokenAt = Date.now();
         device = new Twilio.Device(token, {
           codecPreferences: ['opus', 'pcmu'],
           allowIncomingWhileBusy: true,   // call-waiting: see banner while on a call
@@ -301,7 +322,16 @@
 
         device.on('registered', () => { if (!inCall) setState('ready', 'ready'); });
         device.on('unregistered', () => setState('', 'offline'));
-        device.on('error', (e) => setStatus('Device error: ' + e.message, 'err'));
+        device.on('error', (e) => {
+          // 20104 / 31205 = access token expired. Recover instead of sitting
+          // there dead: fetch a fresh token and re-register.
+          if (e.code === 20104 || e.code === 31205) {
+            setStatus('Reconnecting…');
+            refreshTokenWithRetry();
+            return;
+          }
+          setStatus('Device error: ' + e.message, 'err');
+        });
         device.on('tokenWillExpire', refreshTokenWithRetry);
 
         device.on('incoming', (call) => {

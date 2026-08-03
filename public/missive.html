@@ -141,9 +141,34 @@
       return r.json();
     }
 
+    // Tokens last an hour; background/asleep tabs can miss 'tokenWillExpire',
+    // so also refresh on a timer and when the panel regains focus.
+    let lastTokenAt = 0;
+    async function refreshToken() {
+      for (const delay of [0, 2000, 8000]) {
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+        try {
+          const t = await fetchToken();
+          device.updateToken(t.token);
+          lastTokenAt = Date.now();
+          try { await device.register(); } catch {}
+          if (!inCall) setStatus('');
+          return;
+        } catch {}
+      }
+      setStatus('Reconnect failed', 'err');
+    }
+    setInterval(() => {
+      if (device && Date.now() - lastTokenAt > 45 * 60 * 1000) refreshToken();
+    }, 5 * 60 * 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && device && Date.now() - lastTokenAt > 30 * 60 * 1000) refreshToken();
+    });
+
     async function initDevice() {
       try {
         const { token } = await fetchToken();
+        lastTokenAt = Date.now();
         device = new Twilio.Device(token, {
           codecPreferences: ['opus', 'pcmu'],
           allowIncomingWhileBusy: true,
@@ -155,10 +180,11 @@
         });
         device.on('registered', () => { if (!inCall) setDot('ready', 'ready'); });
         device.on('unregistered', () => setDot('', 'offline'));
-        device.on('error', (e) => setStatus(e.message, 'err'));
-        device.on('tokenWillExpire', async () => {
-          try { const t = await fetchToken(); device.updateToken(t.token); } catch {}
+        device.on('error', (e) => {
+          if (e.code === 20104 || e.code === 31205) { setStatus('Reconnecting…'); refreshToken(); return; }
+          setStatus(e.message, 'err');
         });
+        device.on('tokenWillExpire', refreshToken);
         device.on('incoming', (call) => {
           if (pendingCall) { call.reject(); return; }
           pendingCall = call;
