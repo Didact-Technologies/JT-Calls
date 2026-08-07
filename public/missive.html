@@ -129,6 +129,7 @@
     const $ = (id) => document.getElementById(id);
     let device = null, activeCall = null, pendingCall = null, inCall = false, muted = false;
     let currentNumber = null, currentName = null;
+    let twilioNumber = '';
     let timerId = null, startedAt = null;
     let historyCache = [];
     const display = $('display');
@@ -145,6 +146,44 @@
       display.value = currentNumber || '';
       $('call').disabled = !currentNumber;
       renderHistory();
+    }
+
+    function normalizePhoneField(field) {
+      if (!field || !field.phoneNumber) return null;
+      return {
+        phoneNumber: String(field.phoneNumber),
+        name: field.name || '',
+      };
+    }
+
+    function pickConversationPhone(conversations) {
+      const conversation = Array.isArray(conversations) ? conversations[0] : null;
+      const message = conversation && conversation.latest_message;
+      const fields = [];
+      if (message) {
+        fields.push(message.from_field);
+        fields.push(...(message.to_fields || []));
+        fields.push(...(message.cc_fields || []));
+        fields.push(...(message.bcc_fields || []));
+      }
+      const fromMessage = fields.map(normalizePhoneField).filter(Boolean);
+      const unique = [];
+      const seen = new Set();
+      for (const field of fromMessage) {
+        const number = field.phoneNumber.trim();
+        const key = number.replace(/\s+/g, '');
+        if (!number || seen.has(key)) continue;
+        seen.add(key);
+        unique.push(field);
+      }
+      const filtered = unique.filter((field) => field.phoneNumber !== twilioNumber);
+      if (filtered.length) return filtered[0];
+
+      const fallback = (Missive.getPhoneNumbers(conversations) || [])
+        .map(normalizePhoneField)
+        .filter(Boolean)
+        .filter((field) => field.phoneNumber !== twilioNumber);
+      return fallback[0] || unique[0] || null;
     }
 
     [['1',''],['2','ABC'],['3','DEF'],['4','GHI'],['5','JKL'],['6','MNO'],['7','PQRS'],['8','TUV'],['9','WXYZ'],['*',''],['0','+'],['#','']]
@@ -379,12 +418,16 @@
       // Ask Missive for mic access (required on macOS desktop).
       try { Missive.setPermissions({ microphone: true }); } catch {}
 
+      fetch(api('/api/config'), { credentials: 'include' })
+        .then((r) => r.json())
+        .then((config) => { twilioNumber = String(config && config.twilioNumber || ''); })
+        .catch(() => {});
+
       Missive.on('change:conversations', async (ids) => {
         try {
           const conversations = await Missive.fetchConversations(ids);
-          const phones = Missive.getPhoneNumbers(conversations) || [];
-          const first = phones[0];
-          setContact(first && first.phoneNumber, first && first.name);
+          const chosen = pickConversationPhone(conversations);
+          setContact(chosen && chosen.phoneNumber, chosen && chosen.name);
         } catch (e) {
           setContact(null, null);
         }
