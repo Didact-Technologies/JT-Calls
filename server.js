@@ -360,6 +360,12 @@ function webhookKeyGuard(req, res, next) {
   res.status(403).send('Forbidden');
 }
 
+function webhookUrl(pathname) {
+  if (!WEBHOOK_SECRET) return pathname;
+  const joiner = pathname.includes('?') ? '&' : '?';
+  return `${pathname}${joiner}key=${encodeURIComponent(WEBHOOK_SECRET)}`;
+}
+
 // Voice webhook: used for BOTH directions.
 const voiceHandler = (req, res) => {
   const twiml = new VoiceResponse();
@@ -385,7 +391,7 @@ const voiceHandler = (req, res) => {
     });
     const dial = twiml.dial({
       callerId: TWILIO_NUMBER, answerOnBridge: true,
-      action: '/voice/after', method: 'POST',
+      action: webhookUrl('/voice/after'), method: 'POST',
     });
     dial.number(peer);
   } else {
@@ -398,7 +404,7 @@ const voiceHandler = (req, res) => {
     const dial = twiml.dial({
       answerOnBridge: true,
       timeout: RING_SECONDS,
-      action: '/voice/after', method: 'POST',
+      action: webhookUrl('/voice/after'), method: 'POST',
     });
     // Simultaneous ring: the app plus every enabled forward number.
     // First to answer wins; the rest stop ringing.
@@ -407,7 +413,7 @@ const voiceHandler = (req, res) => {
       if (!f.enabled) continue;
       // Screening makes a human press a key to accept, so a switched-off
       // phone's voicemail can't answer first and swallow the call.
-      const attrs = f.screen ? { url: '/voice/screen', method: 'POST' } : {};
+      const attrs = f.screen ? { url: webhookUrl('/voice/screen'), method: 'POST' } : {};
       dial.number(attrs, f.number);
     }
   }
@@ -456,7 +462,7 @@ const afterHandler = (req, res) => {
 // A human presses a key → bridge; silence (voicemail) → hang up that leg.
 const screenHandler = (req, res) => {
   const twiml = new VoiceResponse();
-  const g = twiml.gather({ numDigits: 1, timeout: 5, action: '/voice/screen/ok', method: 'POST' });
+  const g = twiml.gather({ numDigits: 1, timeout: 5, action: webhookUrl('/voice/screen/ok'), method: 'POST' });
   g.say({ voice: 'alice', language: 'en-AU' },
     'Call for Jayce Tutoring. Press any key to accept.');
   twiml.hangup();   // no keypress → likely voicemail → release this leg
