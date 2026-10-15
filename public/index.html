@@ -502,6 +502,7 @@
       if (c.status === 'declined') return 'Declined';
       if (c.status === 'blocked') return 'Blocked destination';
       if (c.status === 'ringing') return 'In progress…';
+      if (c.status === 'answered') return c.answeredBy ? `In call · ${c.answeredBy}` : 'In call…';
       if (c.status === 'completed') {
         const dir = c.direction === 'outbound' ? 'Outgoing' : 'Incoming';
         return c.duration != null ? `${dir} · ${fmtDuration(c.duration)}` : dir;

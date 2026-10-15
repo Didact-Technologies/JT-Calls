@@ -9,7 +9,7 @@
  *  • Inbound: calls to your Twilio number ring inside the app.
  *  • Call history (incl. missed/declined) logged to calls.json and
  *    streamed live to the UI over SSE.
- *  • Optional: missed calls create a conversation in Missive.
+ *  • Optional: missed calls (and who picked up answered ones) post to Missive.
  *
  * Endpoints:
  *   Local-only (blocked via ngrok/public — loopback + Host check):
@@ -228,6 +228,15 @@ setInterval(() => {
 setInterval(() => {
   const cutoff = Date.now() - (RING_SECONDS + 60) * 1000;
   for (const c of history) {
+    if (c.status === 'answered') {
+      // Picked up, but /voice/after never arrived (restart, ngrok drop…).
+      if (Date.now() - new Date(c.startedAt).getTime() > 6 * 3600 * 1000) {
+        c.status = 'completed';
+        saveHistory();
+        broadcast();
+      }
+      continue;
+    }
     if (c.status !== 'ringing') continue;
     if (new Date(c.startedAt).getTime() > cutoff) continue;
     if (c.direction === 'inbound') {
@@ -281,13 +290,30 @@ async function discoverMissiveRoute() {
   }
 }
 
-async function notifyMissive(entry) {
+const sydneyTime = (iso) => new Date(iso).toLocaleString('en-AU', {
+  timeZone: 'Australia/Sydney', dateStyle: 'medium', timeStyle: 'short',
+});
+
+function notifyMissive(entry) {
+  return postToMissive(entry, {
+    markdown: `📞 **Missed call** from **${entry.peer}** at ${sydneyTime(entry.startedAt)} (rang ${TWILIO_NUMBER}).`,
+    title: 'Missed call',
+    body: `${entry.peer} tried to call ${TWILIO_NUMBER}`,
+  });
+}
+
+function notifyMissivePickup(entry) {
+  return postToMissive(entry, {
+    markdown: `✅ Call from **${entry.peer}** at ${sydneyTime(entry.startedAt)} **picked up by ${entry.answeredBy}**.`,
+    title: 'Call picked up',
+    body: `${entry.peer} → picked up by ${entry.answeredBy}`,
+  });
+}
+
+async function postToMissive(entry, { markdown, title, body }) {
   if (!MISSIVE_API_TOKEN) return;
   try {
     if (!missiveRoute) await discoverMissiveRoute();
-    const when = new Date(entry.startedAt).toLocaleString('en-AU', {
-      timeZone: 'Australia/Sydney', dateStyle: 'medium', timeStyle: 'short',
-    });
     const resp = await fetch('https://public.missiveapp.com/v1/posts', {
       method: 'POST',
       headers: {
@@ -301,11 +327,8 @@ async function notifyMissive(entry) {
           conversation_subject: `Calls · ${entry.peer}`,
           username: 'JT Calls',
           username_icon: 'https://em-content.zobj.net/source/apple/391/telephone-receiver_1f4de.png',
-          markdown: `📞 **Missed call** from **${entry.peer}** at ${when} (rang ${TWILIO_NUMBER}).`,
-          notification: {
-            title: 'Missed call',
-            body: `${entry.peer} tried to call ${TWILIO_NUMBER}`,
-          },
+          markdown,
+          notification: { title, body },
         },
       }),
     });
@@ -408,12 +431,24 @@ const voiceHandler = (req, res) => {
     });
     // Simultaneous ring: the app plus every enabled forward number.
     // First to answer wins; the rest stop ringing.
-    dial.client(CLIENT_IDENTITY);
+    // Each leg reports its pickup so the call leaves "ringing" right away
+    // (otherwise the stale-ringing sweep flags long answered calls as missed).
+    const parent = encodeURIComponent(callSid);
+    const onAnswer = {
+      statusCallbackEvent: 'answered',
+      statusCallback: webhookUrl(`/voice/answered?parent=${parent}`),
+      statusCallbackMethod: 'POST',
+    };
+    dial.client(onAnswer, CLIENT_IDENTITY);
     for (const f of settings.forwardNumbers) {
       if (!f.enabled) continue;
       // Screening makes a human press a key to accept, so a switched-off
-      // phone's voicemail can't answer first and swallow the call.
-      const attrs = f.screen ? { url: webhookUrl('/voice/screen'), method: 'POST' } : {};
+      // phone's voicemail can't answer first and swallow the call. Its
+      // "answered" event would fire for voicemail too, so screened legs
+      // report pickup from /voice/screen/ok instead.
+      const attrs = f.screen
+        ? { url: webhookUrl(`/voice/screen?parent=${parent}`), method: 'POST' }
+        : onAnswer;
       dial.number(attrs, f.number);
     }
   }
@@ -438,8 +473,10 @@ const afterHandler = (req, res) => {
   if (entry) {
     if (entry.status === 'declined') {
       // The app actively declined it — keep that status, no Missive alert.
-    } else if (answered) {
-      upsertCall(callSid, { status: 'completed', duration }, { allowCreate: false });
+    } else if (answered || entry.answeredBy) {
+      upsertCall(callSid, {
+        status: 'completed', ...(Number.isNaN(duration) ? {} : { duration }),
+      }, { allowCreate: false });
     } else if (entry.direction === 'inbound') {
       // Rang out or the caller gave up → missed.
       upsertCall(callSid, { status: 'missed', dialStatus }, { allowCreate: false });
@@ -462,7 +499,11 @@ const afterHandler = (req, res) => {
 // A human presses a key → bridge; silence (voicemail) → hang up that leg.
 const screenHandler = (req, res) => {
   const twiml = new VoiceResponse();
-  const g = twiml.gather({ numDigits: 1, timeout: 5, action: webhookUrl('/voice/screen/ok'), method: 'POST' });
+  const parent = encodeURIComponent(String(req.query.parent || ''));
+  const g = twiml.gather({
+    numDigits: 1, timeout: 5, method: 'POST',
+    action: webhookUrl(`/voice/screen/ok?parent=${parent}`),
+  });
   g.say({ voice: 'alice', language: 'en-AU' },
     'Call for Jayce Tutoring. Press any key to accept.');
   twiml.hangup();   // no keypress → likely voicemail → release this leg
@@ -472,8 +513,26 @@ const screenHandler = (req, res) => {
 const screenOkHandler = (req, res) => {
   const twiml = new VoiceResponse();
   if (!req.body.Digits) twiml.hangup();   // defensive: no digits → don't bridge
+  else markPickedUp(String(req.query.parent || ''), String(req.body.To || ''));
   res.type('text/xml').send(twiml.toString());
 };
+
+// statusCallback (event "answered") from the app leg or an unscreened forward.
+const answeredHandler = (req, res) => {
+  markPickedUp(String(req.query.parent || ''), String(req.body.To || ''));
+  res.sendStatus(204);
+};
+
+// First pickup wins: mark the parent call answered and tell Missive who took it.
+function markPickedUp(parentSid, to) {
+  if (!isCallSid(parentSid)) return;
+  const entry = history.find((c) => c.sid === parentSid);
+  if (!entry || entry.direction !== 'inbound' || entry.answeredBy) return;
+  if (entry.status !== 'ringing') return;
+  const answeredBy = to.startsWith('client:') ? 'the JT Calls app' : sanePeer(toE164(to));
+  upsertCall(parentSid, { status: 'answered', answeredBy }, { allowCreate: false });
+  notifyMissivePickup(entry);
+}
 
 if (VALIDATE_TWILIO === 'true') {
   const sig = twilio.webhook({ authToken: TWILIO_AUTH_TOKEN });
@@ -481,11 +540,13 @@ if (VALIDATE_TWILIO === 'true') {
   app.post('/voice/after', webhookKeyGuard, sig, afterHandler);
   app.post('/voice/screen', webhookKeyGuard, sig, screenHandler);
   app.post('/voice/screen/ok', webhookKeyGuard, sig, screenOkHandler);
+  app.post('/voice/answered', webhookKeyGuard, sig, answeredHandler);
 } else {
   app.post('/voice', webhookKeyGuard, voiceHandler);
   app.post('/voice/after', webhookKeyGuard, afterHandler);
   app.post('/voice/screen', webhookKeyGuard, screenHandler);
   app.post('/voice/screen/ok', webhookKeyGuard, screenOkHandler);
+  app.post('/voice/answered', webhookKeyGuard, answeredHandler);
 }
 
 // ---------------------------------------------------------------------------
