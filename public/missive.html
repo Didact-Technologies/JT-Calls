@@ -369,6 +369,7 @@
     function describe(c) {
       if (c.status === 'missed') return 'Missed';
       if (c.status === 'declined') return 'Declined';
+      if (c.status === 'rejected') return 'Blocked';
       if (c.status === 'ringing') return 'In progress…';
       if (c.status === 'answered') return c.answeredBy ? `In call · ${c.answeredBy}` : 'In call…';
       if (c.status === 'completed') {

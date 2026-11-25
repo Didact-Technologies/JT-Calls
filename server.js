@@ -177,11 +177,21 @@ function upsertCall(sid, patch, { allowCreate = true } = {}) {
 // with the app on inbound calls; first to answer wins.
 // ---------------------------------------------------------------------------
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
-let settings = { forwardNumbers: [] };
+let settings = { forwardNumbers: [], blockedNumbers: [], blockAnonymous: false };
 try {
   const loaded = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
-  if (loaded && Array.isArray(loaded.forwardNumbers)) settings = loaded;
+  if (loaded && Array.isArray(loaded.forwardNumbers)) settings = { ...settings, ...loaded };
 } catch { /* first run */ }
+if (!Array.isArray(settings.blockedNumbers)) settings.blockedNumbers = [];
+settings.blockAnonymous = Boolean(settings.blockAnonymous);
+
+// Blocked callers: rejected (busy) before anything rings. Any country allowed.
+const BLOCK_CAP = 200;
+const blockedSet = () => new Set(settings.blockedNumbers.map((b) => b.number));
+// Withheld / private caller IDs as Twilio reports them.
+const isAnonymous = (from) =>
+  !from || /^(anonymous|restricted|private|unknown|unavailable)$/i.test(from) ||
+  ['+266696687', '+7378742833', '+2562533', '+8656696'].includes(from);
 
 function saveSettings() {
   const tmp = SETTINGS_FILE + '.tmp';
@@ -417,6 +427,14 @@ const voiceHandler = (req, res) => {
       action: webhookUrl('/voice/after'), method: 'POST',
     });
     dial.number(peer);
+  } else if (blockedSet().has(toE164(from)) || (settings.blockAnonymous && isAnonymous(from))) {
+    // Blocked caller: reject with busy — nothing rings, no Missive post,
+    // and Twilio doesn't bill rejected calls.
+    upsertCall(callSid, {
+      direction: 'inbound', peer: sanePeer(toE164(from)),
+      startedAt: new Date().toISOString(), status: 'rejected',
+    });
+    twiml.reject({ reason: 'busy' });
   } else {
     // Inbound: phone → browser client.
     // No callerId here: the app should see the real caller's number.
@@ -738,6 +756,38 @@ app.post('/api/settings', (req, res) => {
     });
   }
   settings.forwardNumbers = cleaned;
+  saveSettings();
+  res.json(settings);
+});
+
+// Blocked numbers — add / remove one at a time so they never race the
+// forward-list save above.
+app.post('/api/blocked', (req, res) => {
+  const body = req.body || {};
+  if ('blockAnonymous' in body) {
+    settings.blockAnonymous = Boolean(body.blockAnonymous);
+    saveSettings();
+    return res.json(settings);
+  }
+  const number = toE164(body.number);
+  if (!/^\+[0-9]{6,15}$/.test(number)) {
+    return res.status(400).json({ error: 'Enter a valid number (e.g. 04xx xxx xxx or +44…).' });
+  }
+  if (number === TWILIO_NUMBER) return res.status(400).json({ error: "That's your own Twilio number." });
+  if (!blockedSet().has(number)) {
+    if (settings.blockedNumbers.length >= BLOCK_CAP) {
+      return res.status(400).json({ error: `Block list is full (${BLOCK_CAP} max).` });
+    }
+    const note = String(body.note || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60);
+    settings.blockedNumbers.push({ number, note, addedAt: new Date().toISOString() });
+    saveSettings();
+  }
+  res.json(settings);
+});
+
+app.delete('/api/blocked/:number', (req, res) => {
+  const number = toE164(req.params.number);
+  settings.blockedNumbers = settings.blockedNumbers.filter((b) => b.number !== number);
   saveSettings();
   res.json(settings);
 });

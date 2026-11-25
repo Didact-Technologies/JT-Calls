@@ -110,6 +110,12 @@
     .toggle.on { border-color: var(--green); color: var(--green); }
     .fwd .del { border: none; background: none; color: var(--muted); font-size: 15px; cursor: pointer; padding: 2px 4px; }
     .fwd .del:hover { color: var(--red-h); }
+    .fwd .note { font-size: 11px; color: var(--muted); max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .set-section { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--panel-3); }
+    .chk { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-top: 10px; cursor: pointer; }
+    .rc.rejected { opacity: .55; }
+    .rc .blk { border: none; background: none; color: var(--muted); font-size: 15px; cursor: pointer; padding: 2px 6px; flex: none; }
+    .rc .blk:hover { color: var(--red-h); }
     .addrow { display: flex; gap: 8px; margin-top: 4px; }
     .addrow input {
       flex: 1; height: 40px; background: var(--panel-2); border: 1px solid var(--border);
@@ -191,6 +197,19 @@
           <button id="fwdAdd">Add</button>
         </div>
         <div class="set-status" id="setStatus"></div>
+
+        <div class="set-section">
+          <div class="set-title">🚫 Blocked numbers</div>
+          <div class="set-sub">Calls from these numbers are rejected before anything rings.</div>
+          <div id="blkList"></div>
+          <div class="addrow">
+            <input id="blkInput" placeholder="04xx xxx xxx" inputmode="tel" autocomplete="off" />
+            <input id="blkNote" placeholder="Note (optional)" maxlength="60" autocomplete="off" />
+            <button id="blkAdd">Block</button>
+          </div>
+          <label class="chk"><input type="checkbox" id="blkAnon" /> Also block private / withheld numbers</label>
+          <div class="set-status" id="blkStatus"></div>
+        </div>
         <div class="set-hint">
           <b>Screen</b> asks whoever answers to press a key before connecting — this stops a
           switched-off phone's voicemail from swallowing business calls. Leave it on unless
@@ -220,6 +239,8 @@
     let inCall = false, muted = false;
     let callTimerId = null, callStartedAt = null;
     let historyCache = [];
+    let blockedNumbers = [];
+    let blockAnonymous = false;
 
     // ---------------- Keypad ----------------
     [['1',''],['2','ABC'],['3','DEF'],['4','GHI'],['5','JKL'],['6','MNO'],
@@ -501,6 +522,7 @@
       if (c.status === 'missed') return 'Missed';
       if (c.status === 'declined') return 'Declined';
       if (c.status === 'blocked') return 'Blocked destination';
+      if (c.status === 'rejected') return 'Blocked';
       if (c.status === 'ringing') return 'In progress…';
       if (c.status === 'answered') return c.answeredBy ? `In call · ${c.answeredBy}` : 'In call…';
       if (c.status === 'completed') {
@@ -515,6 +537,7 @@
 
     function iconFor(c) {
       if (c.status === 'missed') return '↙';
+      if (c.status === 'rejected') return '🚫';
       return c.direction === 'outbound' ? '↗' : '↙';
     }
 
@@ -527,13 +550,27 @@
       list.innerHTML = '';
       historyCache.forEach((c) => {
         const row = document.createElement('div');
-        row.className = 'rc' + (c.status === 'missed' ? ' missed' : '');
+        row.className = 'rc' + (c.status === 'missed' ? ' missed' : '') + (c.status === 'rejected' ? ' rejected' : '');
         const num = document.createElement('div'); num.className = 'num'; num.textContent = c.peer || 'Unknown';
         const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = describe(c);
         const mid = document.createElement('div'); mid.className = 'mid'; mid.append(num, meta);
         const ic = document.createElement('div'); ic.className = 'ic'; ic.textContent = iconFor(c);
         const when = document.createElement('div'); when.className = 'when'; when.textContent = fmtWhen(c.startedAt);
         row.append(ic, mid, when);
+        const peer = String(c.peer || '');
+        if (c.direction === 'inbound' && /^\+[0-9]{6,15}$/.test(peer)) {
+          const isBlk = blockedNumbers.some((b) => b.number === peer);
+          const blk = document.createElement('button');
+          blk.className = 'blk';
+          blk.textContent = isBlk ? '↺' : '🚫';
+          blk.title = isBlk ? 'Unblock this number' : 'Block this number';
+          blk.onclick = (e) => {
+            e.stopPropagation();
+            if (isBlk) { if (confirm(`Unblock ${peer}?`)) unblockNumber(peer); }
+            else if (confirm(`Block ${peer}? Future calls from it will be rejected.`)) blockNumber(peer, '');
+          };
+          row.appendChild(blk);
+        }
         row.onclick = () => {
           const n = String(c.peer || '');
           if (!n || n === 'unknown' || n === 'Unknown') return;
@@ -576,8 +613,10 @@
     async function loadSettings() {
       try {
         const r = await fetch('/api/settings');
-        fwdNumbers = (await r.json()).forwardNumbers || [];
+        const data = await r.json();
+        fwdNumbers = data.forwardNumbers || [];
         renderForwards();
+        applyBlocked(data);
       } catch {}
     }
 
@@ -636,6 +675,73 @@
       saveSettings();
     };
     $('fwdInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('fwdAdd').click(); });
+
+    // ---------------- Blocked numbers ----------------
+    function setBlkStatus(msg, kind = '') {
+      const el = $('blkStatus'); el.textContent = msg; el.className = 'set-status ' + kind;
+      if (msg) setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 3000);
+    }
+
+    function applyBlocked(data) {
+      blockedNumbers = data.blockedNumbers || [];
+      blockAnonymous = Boolean(data.blockAnonymous);
+      renderBlocked();
+      renderRecents();
+    }
+
+    async function blockedRequest(url, opts) {
+      try {
+        const r = await fetch(url, opts);
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || 'Save failed');
+        applyBlocked(data);
+        setBlkStatus('Saved ✓');
+        return true;
+      } catch (e) {
+        setBlkStatus(e.message, 'err');
+        loadSettings();
+        return false;
+      }
+    }
+    const postBlocked = (body) => blockedRequest('/api/blocked', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const blockNumber = (number, note) => postBlocked({ number, note });
+    const unblockNumber = (number) =>
+      blockedRequest('/api/blocked/' + encodeURIComponent(number), { method: 'DELETE' });
+
+    function renderBlocked() {
+      const list = $('blkList');
+      list.innerHTML = '';
+      $('blkAnon').checked = blockAnonymous;
+      if (!blockedNumbers.length) {
+        list.innerHTML = '<div class="set-sub" style="text-align:center">No blocked numbers.</div>';
+        return;
+      }
+      blockedNumbers.forEach((b) => {
+        const row = document.createElement('div');
+        row.className = 'fwd';
+        const n = document.createElement('div'); n.className = 'n'; n.textContent = b.number;
+        const note = document.createElement('div'); note.className = 'note'; note.textContent = b.note || '';
+        const del = document.createElement('button');
+        del.className = 'del'; del.textContent = '✕'; del.title = 'Unblock';
+        del.onclick = () => unblockNumber(b.number);
+        row.append(n, note, del);
+        list.appendChild(row);
+      });
+    }
+
+    $('blkAdd').onclick = async () => {
+      const raw = $('blkInput').value.trim();
+      if (!raw) return;
+      if (await blockNumber(raw, $('blkNote').value.trim())) {
+        $('blkInput').value = ''; $('blkNote').value = '';
+      }
+    };
+    $('blkInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('blkAdd').click(); });
+    $('blkNote').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('blkAdd').click(); });
+    $('blkAnon').onchange = () => postBlocked({ blockAnonymous: $('blkAnon').checked });
+    loadSettings();   // so Recents knows which numbers are already blocked
 
     // ---------------- Tabs ----------------
     const VIEWS = [['tabKeypad', 'viewKeypad'], ['tabRecents', 'viewRecents'], ['tabSettings', 'viewSettings']];
